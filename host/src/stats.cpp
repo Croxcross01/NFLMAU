@@ -36,7 +36,10 @@ std::mutex g_m;
 std::string g_gameDir, g_modsDir;
 bool g_pending = false, g_done = false;
 int g_home = 0, g_away = 0;
-int g_final[2] = {}, g_wait = 0;   // this match's teams (from the match setup, after Towers put its teams in)
+int g_final[2] = {}, g_wait = 0;
+bool g_inMatch = false; int g_logLines = 0, g_qn = 0;
+std::map<std::string, int> g_qseen;
+std::string g_lastGinf;   // this match's teams (from the match setup, after Towers put its teams in)
 uint32_t g_res[3] = {};
 thread_local bool t_busy = false;   // our own queries pass through the query hook too
 
@@ -157,7 +160,7 @@ void Capture(int homeScore, int awayScore) {
 }   // namespace
 
 void StatsInit(const std::string& gameDir, const std::string& modsDir) { std::lock_guard<std::mutex> l(g_m); g_gameDir = gameDir; g_modsDir = modsDir; }
-void StatsMatchStart() { std::lock_guard<std::mutex> l(g_m); g_done = false; g_pending = false; g_wait = 0; }
+void StatsMatchStart() { std::lock_guard<std::mutex> l(g_m); g_done = false; g_pending = false; g_wait = 0; g_inMatch = true; g_logLines = 0; g_qseen.clear(); g_lastGinf.clear(); }
 // The match setup's record (mod_hooks.cpp ModMatchTeams): team ids at +192 (home) and +200 (away).
 void StatsMatchTeams(uint32_t rec) { std::lock_guard<std::mutex> l(g_m); g_home = (int)ReadU32(rec + 192); g_away = (int)ReadU32(rec + 200); fprintf(stderr, "[stats] match: team %d (home) vs team %d (away)\n", g_home, g_away); }
 
@@ -167,6 +170,28 @@ void StatsQuery(const std::string& t, size_t nargs, const std::function<uint32_t
     if (t_busy) return;
     std::lock_guard<std::mutex> l(g_m);
     if (g_modsDir.empty()) return;
+    // Play-by-play recorder (to build the game's own stat tracking from): during a match, every new kind of query once,
+    // every write to the game's tables with its values, and the game state (GINF) whenever it changes.
+    if (g_inMatch && g_logLines < 4000) {
+        int& seen = g_qseen[t];
+        if (!seen++) { fprintf(stderr, "[play] query: %s\n", t.substr(0, 400).c_str()); g_logLines++; }
+        if (t.compare(0, 7, "update ") == 0 || t.compare(0, 7, "insert ") == 0) {
+            std::string v;
+            for (size_t i = 0; i < nargs && i < 16; i++) { char b[24]; snprintf(b, sizeof b, " %d", (int)get(i)); v += b; }
+            fprintf(stderr, "[play] write: %s |%s\n", t.substr(0, 200).c_str(), v.c_str()); g_logLines++;
+        }
+        if (++g_qn % 20 == 0) {
+            static uint32_t b = 0; if (!b) b = ModGuestAlloc(64);
+            static const char* kG[] = {"GDOW", "GYTG", "GLPS", "GQTR", "GTIM", "GHSC", "GASC", "GPIN", "GSCR", "GFOT", "GPTY", "GPTg", "GWPG", "GQLE", "GPSB", "GSKL"};
+            std::string q = "select ";
+            for (int k = 0; k < 16; k++) { const char* f = kG[k]; q += std::string(k ? " and '" : "'") + f[3] + f[2] + f[1] + f[0] + "' into \x85"; }
+            q += " from 'FNIG'\n";
+            std::vector<uint32_t> a; for (int k = 0; k < 16; k++) { WriteU32(b + 4 * k, 0); a.push_back(b + 4 * k); }
+            t_busy = true; ModGuestQueryV(q, a); t_busy = false;
+            std::string st; for (int k = 0; k < 16; k++) { char x[24]; snprintf(x, sizeof x, " %s=%d", kG[k], (int)ReadU32(b + 4 * k)); st += x; }
+            if (st != g_lastGinf) { g_lastGinf = st; fprintf(stderr, "[play] game:%s\n", st.c_str()); g_logLines++; }
+        }
+    }
     if (g_pending) {
         g_pending = false;
         bool ok = true;
@@ -175,7 +200,7 @@ void StatsQuery(const std::string& t, size_t nargs, const std::function<uint32_t
     }
     if (g_wait > 0) {   // the game adds up the players' stats for its post-game screens: capture then
         bool totals = t.find("inner join 'AGLP'") != std::string::npos || t.find("'FOGP'") != std::string::npos || t.find("'EDGP'") != std::string::npos;
-        if (totals || ++g_wait > 400) { g_wait = 0; t_busy = true; Check(totals ? "at the post-game totals" : "400 queries after the final score"); Capture(g_final[0], g_final[1]); t_busy = false; }
+        if (totals || ++g_wait > 400) { g_wait = 0; t_busy = true; Check(totals ? "at the post-game totals" : "400 queries after the final score"); Capture(g_final[0], g_final[1]); t_busy = false; g_inMatch = false; }
     }
     if (nargs >= 3 && t.find("select 'ELQG' into ? and 'CSHG' into ? and 'CSAG' into ?") == 0) {
         for (int i = 0; i < 3; i++) g_res[i] = get(size_t(i));
