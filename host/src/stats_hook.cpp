@@ -25,3 +25,14 @@ PPC_FUNC(sub_883E0260) {
     __imp__sub_883E0260(ctx, base);
     StatsPlayText(2, play, Text(base, buf));
 }
+
+// Play events (the presentation's handler, sub_884D5090: r4 = message, +8 halfword = event: 2 end of play, 3 snap,
+// 4 snap received, 5 pass, 6 pass caught, 7 pitch, 8 pitch caught, 9 punt, 13 kickoff received, 14 field goal,
+// 17 kick blocked, 18 fumble, 19 fumble recovered?, 21 interception, 30 tackle). stats.cpp logs and counts them.
+void StatsPlayEvent(uint32_t msg);
+extern "C" PPC_FUNC(__imp__sub_884D5090);
+PPC_FUNC(sub_884D5090) {
+    uint32_t msg = ctx.r4.u32;
+    StatsPlayEvent(msg);
+    __imp__sub_884D5090(ctx, base);
+}

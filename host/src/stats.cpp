@@ -226,6 +226,34 @@ void StatsPlayText(int kind, uint32_t play, const std::string& text) {
     CountPlay(text); g_playsCounted++;
 }
 
+// A play event's message (stats_hook.cpp): for now, logged with its bytes (and the bytes behind anything that looks
+// like a pointer), so the player and spot fields can be found.
+void StatsPlayEvent(uint32_t msg) {
+    if (msg < 0x10000 || msg >= 0xE0000000u) return;
+    std::lock_guard<std::mutex> l(g_m);
+    if (!g_inMatch) return;
+    static int lines = 0; if (lines > 1500) return;
+    int id = (int)((g_base[msg + 8] << 8) | g_base[msg + 9]);
+    static const char* kN[] = {"", "", "END", "SNAP", "SNAP-GOT", "PASS", "CATCH", "PITCH", "PITCH-GOT", "PUNT", "PUNT-GOT", "11", "12", "KICKOFF-GOT", "FG", "15", "16", "BLOCK", "FUMBLE", "19", "20", "INT"};
+    std::string nm = id < 22 ? kN[id] : id == 30 ? "TACKLE" : std::to_string(id);
+    std::string hx; char b[16];
+    for (int k = 0; k < 64; k++) { snprintf(b, sizeof b, "%02X", g_base[msg + k]); hx += b; if (k % 4 == 3) hx += ' '; }
+    fprintf(stderr, "[event] %s (%d) msg %08X: %s\n", nm.c_str(), id, msg, hx.c_str()); lines++;
+    for (int k = 12; k < 64; k += 4) {
+        uint32_t v = ReadU32(msg + k);
+        bool readable = false;
+#ifdef _WIN32
+        MEMORY_BASIC_INFORMATION mi;
+        if (v >= 0x10000 && VirtualQuery(g_base + v, &mi, sizeof mi) && mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) &&
+            (uint8_t*)mi.BaseAddress + mi.RegionSize >= g_base + v + 48) readable = true;
+#endif
+        if (readable && (v < 0x88000000u || v >= 0x8A000000u)) {
+            std::string h2; for (int j = 0; j < 48; j++) { snprintf(b, sizeof b, "%02X", g_base[v + j]); h2 += b; if (j % 4 == 3) h2 += ' '; }
+            fprintf(stderr, "[event]    +%d -> %08X: %s\n", k, v, h2.c_str()); lines++;
+        }
+    }
+}
+
 void StatsInit(const std::string& gameDir, const std::string& modsDir) { std::lock_guard<std::mutex> l(g_m); g_gameDir = gameDir; g_modsDir = modsDir; }
 void StatsMatchStart() { std::lock_guard<std::mutex> l(g_m); g_done = false; g_pending = false; g_wait = 0; g_inMatch = true; g_logLines = 0; g_qseen.clear(); g_lastGinf.clear(); g_acc.clear(); g_playSeen.clear(); g_playsCounted = 0; }
 // The match setup's record (mod_hooks.cpp ModMatchTeams): team ids at +192 (home) and +200 (away).
