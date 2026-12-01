@@ -1,5 +1,5 @@
-version=1.0.60
-pack=update/pack-1.0.60.zip
-sha256=10414c606e03eb6da4b344d57adc11edee711eae5564a9597d48ce7bfa9e888d
+version=1.0.61
+pack=update/pack-1.0.61.zip
+sha256=3dc076beb540c835e9051b465fc2601029ea5351db0319a09f01ff81dad44563
 rebuild=0
-notes=Stats page: captures each player's stats after the game ends, now with defense (sacks, interceptions, tackles, forced fumbles, tackles for loss) and fumbles.
+notes=Stats page work in progress.

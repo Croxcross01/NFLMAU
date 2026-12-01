@@ -71,6 +71,18 @@ void Check(const char* when) {
     uint32_t r2 = ModGuestQuery("select count(*) into \x85 from 'EDGP'\n", {b + 4});
     uint32_t r3 = ModGuestQuery("select count(*) into \x85 from 'AGLP'\n", {b + 8});
     uint32_t r4 = ModGuestQuery("select sum('FOGP'.'ayag') into \x82 and sum('FOGP'.'ayug') into \x82 from 'FOGP'\n", {b + 12, b + 16});
+    {   // every table of the match database: how many rows (which ones the game fills during a game)
+        static const char* kT[] = {"EGIF", "DCGA", "GINF", "IGAM", "PGDE", "PGKI", "PGKP", "PGNG", "PGOF", "PGOL", "PGPE", "PGPI", "PLGA", "SCOS", "TSGA", "TSPR", "TSRD"};
+        std::string line;
+        for (auto* t : kT) {
+            WriteU32(b + 28, 0);
+            std::string q = std::string("select count(*) into \x85 from '") + t[3] + t[2] + t[1] + t[0] + "'\n";
+            ModGuestQuery(q, {b + 28}); line += std::string(" ") + t + "=" + std::to_string(ReadU32(b + 28));
+        }
+        WriteU32(b + 20, 0); WriteU32(b + 24, 0);
+        ModGuestQuery("select sum('AGST'.'yTst') into \x82 and sum('AGST'.'dt1s') into \x82 from 'AGST'\n", {b + 20, b + 24});
+        fprintf(stderr, "[stats] %s: rows:%s  team total yards %d, first downs %d\n", when, line.c_str(), (int)ReadU32(b + 20), (int)ReadU32(b + 24));
+    }
     fprintf(stderr, "[stats] %s: offence rows %u (rc %u), defence rows %u (rc %u), match players %u (rc %u), passing yds %d rushing yds %d (rc %u)\n",
             when, ReadU32(b), r1, ReadU32(b + 4), r2, ReadU32(b + 8), r3, (int)ReadU32(b + 12), (int)ReadU32(b + 16), r4);
 }
