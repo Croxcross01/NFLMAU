@@ -802,6 +802,21 @@ uint32_t ModGuestQuery(const std::string& text, std::initializer_list<uint32_t> 
     return GuestQuery(*live, q, args);
 }
 uint32_t ModGuestAlloc(uint32_t n) { return GuestAlloc(n, 16); }
+uint32_t ModGuestQueryV(const std::string& text, const std::vector<uint32_t>& args) {
+    PPCContext* live = CurrentGuestContext(); if (!live) return 0xFFFFFFFFu;
+    static std::map<std::string, uint32_t> qs;
+    auto it = qs.find(text); uint32_t q = it != qs.end() ? it->second : (qs[text] = GuestString(text.c_str()));
+    PPCContext c = *live;
+    c.r1.u64 = (live->r1.u32 - 0x1000) & ~15u;
+    c.r3.u64 = 0; c.r4.u64 = 0; c.r5.u64 = 0; c.r6.u64 = q;
+    PPCRegister* regs[4] = {&c.r7, &c.r8, &c.r9, &c.r10};
+    for (size_t i = 0; i < args.size(); i++) {
+        if (i < 4) regs[i]->u64 = args[i];
+        else { WriteU32(c.r1.u32 + 80 + 8 * uint32_t(i - 4), 0); WriteU32(c.r1.u32 + 84 + 8 * uint32_t(i - 4), args[i]); }
+    }
+    sub_88DCBAE0(c, g_base);
+    return c.r3.u32;
+}
 
 void StadiumAdd(PPCContext& live) {
     if (g_stadiums.empty() || t_inStadiumAdd) return;

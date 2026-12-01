@@ -27,6 +27,7 @@
 bool TowersCurrent(int& slot, long long& climb, int& team, int& opp, int& rung);   // towers.cpp
 std::string TowersTeamName(int id);
 uint32_t ModGuestQuery(const std::string& text, std::initializer_list<uint32_t> args);   // mod_hooks.cpp
+uint32_t ModGuestQueryV(const std::string& text, const std::vector<uint32_t>& args);
 uint32_t ModGuestAlloc(uint32_t n);
 bool ReadOriginalEntry(const std::string& path, uint32_t entry, std::vector<uint8_t>& out);   // playbook_gen.cpp
 
@@ -34,7 +35,8 @@ namespace {
 std::mutex g_m;
 std::string g_gameDir, g_modsDir;
 bool g_pending = false, g_done = false;
-int g_home = 0, g_away = 0;   // this match's teams (from the match setup, after Towers put its teams in)
+int g_home = 0, g_away = 0;
+int g_final[2] = {}, g_wait = 0;   // this match's teams (from the match setup, after Towers put its teams in)
 uint32_t g_res[3] = {};
 thread_local bool t_busy = false;   // our own queries pass through the query hook too
 
@@ -62,27 +64,57 @@ void LoadPlayers() {
     fprintf(stderr, "[stats] %zu teams of players from %s\n", g_players.size(), path.c_str());
 }
 
+void Check(const char* when) {
+    uint32_t b = ModGuestAlloc(32);
+    for (int k = 0; k < 8; k++) WriteU32(b + 4 * k, 0);
+    uint32_t r1 = ModGuestQuery("select count(*) into \x85 from 'FOGP'\n", {b});
+    uint32_t r2 = ModGuestQuery("select count(*) into \x85 from 'EDGP'\n", {b + 4});
+    uint32_t r3 = ModGuestQuery("select count(*) into \x85 from 'AGLP'\n", {b + 8});
+    uint32_t r4 = ModGuestQuery("select sum('FOGP'.'ayag') into \x82 and sum('FOGP'.'ayug') into \x82 from 'FOGP'\n", {b + 12, b + 16});
+    fprintf(stderr, "[stats] %s: offence rows %u (rc %u), defence rows %u (rc %u), match players %u (rc %u), passing yds %d rushing yds %d (rc %u)\n",
+            when, ReadU32(b), r1, ReadU32(b + 4), r2, ReadU32(b + 8), r3, (int)ReadU32(b + 12), (int)ReadU32(b + 16), r4);
+}
+
 void Capture(int homeScore, int awayScore) {
     LoadPlayers();
     uint32_t buf = ModGuestAlloc(64);
     int homeId = g_home, awayId = g_away;
     if (homeId < 1 || homeId > 40 || awayId < 1 || awayId > 40) { fprintf(stderr, "[stats] this game's teams are not known (%d, %d)\n", homeId, awayId); return; }
-    static const char* kF[] = {"ayag", "taag", "ccag", "dtag", "niag", "ayug", "taug", "dtug", "aycg", "accg", "dtcg"};
-    std::string q = "select ";
-    for (int k = 0; k < 11; k++) q += std::string(k ? " and '" : "'") + kF[k] + "' into \x82";
-    q += " from 'FOGP' where 'DIGP' = \x85\n";
-    struct Row { const Pl* p; int v[11]; };
-    std::vector<Row> rows;
+    // offence (PGOF) and defence (PGDE), every field, for every player of the two teams
+    static const char* kO[] = {"gaat", "gcca", "gasa", "gaya", "gcya", "guya", "gacb", "gacc", "gcyc", "gafd", "gatd", "gctd", "gutd", "guyh", "gacm", "gain", "gc2p", "gu2p", "gcdr", "guat", "gubt", "gufu", "gu2y"};
+    static const char* kD[] = {"gsca", "glsa", "gdta", "gdpd", "glff", "gdbh", "glsk", "glbl", "gdtl", "gsin", "glfr", "glhs", "gdat", "glft", "gsit", "glfy", "gsiy"};
+    auto Rev = [](const char* f) { return std::string{f[3], f[2], f[1], f[0]}; };
+    auto Build = [&](const char* const* fs, int n, const char* table) {
+        std::string q = "select ";
+        for (int k = 0; k < n; k++) q += std::string(k ? " and '" : "'") + Rev(fs[k]) + "' into \x82";
+        return q + " from '" + table + "' where 'DIGP' = \x85\n";
+    };
+    const int nO = sizeof kO / sizeof *kO, nD = sizeof kD / sizeof *kD;
+    std::string qO = Build(kO, nO, "FOGP"), qD = Build(kD, nD, "EDGP");
+    uint32_t out = ModGuestAlloc(4 * 32);
+    auto Ask = [&](const std::string& q, int n, uint32_t id, int* v) {
+        for (int k = 0; k < n; k++) WriteU32(out + 4 * k, 0);
+        std::vector<uint32_t> a; for (int k = 0; k < n; k++) a.push_back(out + 4 * k); a.push_back(id);
+        uint32_t rc = 0;
+        rc = ModGuestQueryV(q, a);
+        for (int k = 0; k < n; k++) v[k] = (int)ReadU32(out + 4 * k);
+        return rc;
+    };
+    struct Row { const Pl* p; int o[32], d[32]; };
+    std::vector<Row> rows; int firstRc = -1;
     for (int team : {homeId, awayId}) {
         auto it = g_players.find(team); if (it == g_players.end()) continue;
         for (auto& p : it->second) {
-            for (int k = 0; k < 11; k++) WriteU32(buf + 4 * k, 0);
-            ModGuestQuery(q, {buf, buf + 4, buf + 8, buf + 12, buf + 16, buf + 20, buf + 24, buf + 28, buf + 32, buf + 36, buf + 40, p.id});
-            Row r{&p, {}}; bool any = false;
-            for (int k = 0; k < 11; k++) { r.v[k] = (int)ReadU32(buf + 4 * k); any |= r.v[k] != 0; }
+            Row r{&p, {}, {}};
+            uint32_t rc = Ask(qO, nO, p.id, r.o); Ask(qD, nD, p.id, r.d);
+            if (firstRc < 0) firstRc = (int)rc;
+            bool any = false; for (int k = 0; k < nO; k++) any |= r.o[k] != 0; for (int k = 0; k < nD; k++) any |= r.d[k] != 0;
             if (any) rows.push_back(r);
         }
     }
+    fprintf(stderr, "[stats] asked about %d + %d players (first answer code %d)\n", (int)(g_players.count(homeId) ? g_players[homeId].size() : 0), (int)(g_players.count(awayId) ? g_players[awayId].size() : 0), firstRc);
+    auto O = [&](const Row& r, const char* f) { for (int k = 0; k < nO; k++) if (!strcmp(kO[k], f)) return r.o[k]; return 0; };
+    auto D = [&](const Row& r, const char* f) { for (int k = 0; k < nD; k++) if (!strcmp(kD[k], f)) return r.d[k]; return 0; };
     int slot = 0, team = 0, opp = 0, rung = 0; long long climb = 0;
     bool towers = TowersCurrent(slot, climb, team, opp, rung);
     std::string dir = g_modsDir + "/stats";
@@ -94,11 +126,18 @@ void Capture(int homeScore, int awayScore) {
     fprintf(f, "G %lld %s %d %lld %d %d %d %d %d %s|%s\n", (long long)time(nullptr), towers ? "towers" : "playnow", slot, climb,
             homeId, homeScore, awayId, awayScore, towers ? team : 0, TowersTeamName(homeId).c_str(), TowersTeamName(awayId).c_str());
     for (auto& r : rows) {
-        fprintf(f, "P %d", r.p->team);
-        for (int k = 0; k < 11; k++) fprintf(f, " %d", r.v[k]);
-        fprintf(f, " %d %s %s\n", r.p->pos, r.p->first.empty() ? "-" : r.p->first.c_str(), r.p->last.empty() ? "-" : r.p->last.c_str());
-        fprintf(stderr, "[stats] %s %s: pass %d yds (%d/%d, %d td, %d int), rush %d yds (%d, %d td), catch %d yds (%d, %d td)\n",
-                r.p->first.c_str(), r.p->last.c_str(), r.v[0], r.v[2], r.v[1], r.v[3], r.v[4], r.v[5], r.v[6], r.v[7], r.v[8], r.v[9], r.v[10]);
+        // P: the offence line the Stats page reads (pass yds, att, comp, td, int, rush yds, att, td, rec yds, rec, td)
+        fprintf(f, "P %d %d %d %d %d %d %d %d %d %d %d %d %d %s %s\n", r.p->team, O(r, "gaya"), O(r, "gaat"), O(r, "gacc"), O(r, "gatd"), O(r, "gain"),
+                O(r, "guya"), O(r, "guat"), O(r, "gutd"), O(r, "gcya"), O(r, "gcca"), O(r, "gctd"), r.p->pos, r.p->first.empty() ? "-" : r.p->first.c_str(), r.p->last.empty() ? "-" : r.p->last.c_str());
+        // X: every field, offence then defence, as name=value (for the Stats page's extra columns)
+        fprintf(f, "X");
+        for (int k = 0; k < nO; k++) if (r.o[k]) fprintf(f, " %s=%d", kO[k], r.o[k]);
+        for (int k = 0; k < nD; k++) if (r.d[k]) fprintf(f, " %s=%d", kD[k], r.d[k]);
+        fprintf(f, "\n");
+        std::string raw; char b[24];
+        for (int k = 0; k < nO; k++) if (r.o[k]) { snprintf(b, sizeof b, " %s=%d", kO[k], r.o[k]); raw += b; }
+        for (int k = 0; k < nD; k++) if (r.d[k]) { snprintf(b, sizeof b, " %s=%d", kD[k], r.d[k]); raw += b; }
+        fprintf(stderr, "[stats] %s %s:%s\n", r.p->first.c_str(), r.p->last.c_str(), raw.c_str());
     }
     fclose(f);
     fprintf(stderr, "[stats] game saved: %s %d, %s %d (%s, %zu players with stats)\n", TowersTeamName(homeId).c_str(), homeScore, TowersTeamName(awayId).c_str(), awayScore, towers ? "Towers" : "Play Now", rows.size());
@@ -106,7 +145,7 @@ void Capture(int homeScore, int awayScore) {
 }   // namespace
 
 void StatsInit(const std::string& gameDir, const std::string& modsDir) { std::lock_guard<std::mutex> l(g_m); g_gameDir = gameDir; g_modsDir = modsDir; }
-void StatsMatchStart() { std::lock_guard<std::mutex> l(g_m); g_done = false; g_pending = false; }
+void StatsMatchStart() { std::lock_guard<std::mutex> l(g_m); g_done = false; g_pending = false; g_wait = 0; }
 // The match setup's record (mod_hooks.cpp ModMatchTeams): team ids at +192 (home) and +200 (away).
 void StatsMatchTeams(uint32_t rec) { std::lock_guard<std::mutex> l(g_m); g_home = (int)ReadU32(rec + 192); g_away = (int)ReadU32(rec + 200); fprintf(stderr, "[stats] match: team %d (home) vs team %d (away)\n", g_home, g_away); }
 
@@ -120,7 +159,11 @@ void StatsQuery(const std::string& t, size_t nargs, const std::function<uint32_t
         g_pending = false;
         bool ok = true;
         for (int i = 0; i < 3; i++) if (g_res[i] < 0x10000 || g_res[i] >= 0xE0000000u) ok = false;
-        if (ok && !g_done) { g_done = true; t_busy = true; Capture((int)ReadU32(g_res[1]), (int)ReadU32(g_res[2])); t_busy = false; }
+        if (ok && !g_done) { g_done = true; g_final[0] = (int)ReadU32(g_res[1]); g_final[1] = (int)ReadU32(g_res[2]); g_wait = 1; t_busy = true; Check("at the final score"); t_busy = false; }
+    }
+    if (g_wait > 0) {   // the game adds up the players' stats for its post-game screens: capture then
+        bool totals = t.find("inner join 'AGLP'") != std::string::npos || t.find("'FOGP'") != std::string::npos || t.find("'EDGP'") != std::string::npos;
+        if (totals || ++g_wait > 400) { g_wait = 0; t_busy = true; Check(totals ? "at the post-game totals" : "400 queries after the final score"); Capture(g_final[0], g_final[1]); t_busy = false; }
     }
     if (nargs >= 3 && t.find("select 'ELQG' into ? and 'CSHG' into ? and 'CSAG' into ?") == 0) {
         for (int i = 0; i < 3; i++) g_res[i] = get(size_t(i));

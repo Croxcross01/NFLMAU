@@ -387,7 +387,8 @@ static void Scoreboard(HDC dc, RECT r, const std::wstring& text, uint32_t team, 
 }
 
 // ---- Stats page: mods\stats\games.txt, written by the game at the end of every game (see host stats.cpp) ----
-struct StatP { int team = 0, py = 0, att = 0, comp = 0, ptd = 0, ints = 0, ry = 0, ratt = 0, rtd = 0, cy = 0, rec = 0, ctd = 0, pos = -1; std::wstring name; };
+struct StatP { int team = 0, py = 0, att = 0, comp = 0, ptd = 0, ints = 0, ry = 0, ratt = 0, rtd = 0, cy = 0, rec = 0, ctd = 0, pos = -1; std::wstring name; std::map<std::string, int> x;
+    int X(const char* k) const { auto it = x.find(k); return it == x.end() ? 0 : it->second; } };
 struct StatG { long long when = 0; bool towers = false; int slot = 0; long long climb = 0; int home = 0, hs = 0, away = 0, as = 0, you = 0; std::wstring hn, an; std::vector<StatP> p; };
 static std::vector<StatG> g_stats; static FILETIME g_statsTime{}; static int g_statSlot = -1;
 static void LoadStats() {
@@ -410,11 +411,15 @@ static void LoadStats() {
             if (sscanf(l.c_str(), "P %d %d %d %d %d %d %d %d %d %d %d %d %d %63s %63s", &p.team, &p.py, &p.att, &p.comp, &p.ptd, &p.ints, &p.ry, &p.ratt, &p.rtd, &p.cy, &p.rec, &p.ctd, &p.pos, fn, ln) < 13) continue;
             std::string nm = std::string(fn) + " " + ln; if (!strcmp(fn, "-")) nm = ln;
             p.name = Widen(nm); g_stats.back().p.push_back(p);
+        } else if (l.size() > 1 && l[0] == 'X' && !g_stats.empty() && !g_stats.back().p.empty()) {   // every field: name=value
+            auto& x = g_stats.back().p.back().x; size_t i = 1;
+            while (i < l.size()) { while (i < l.size() && l[i] == ' ') i++; size_t e = l.find(' ', i); std::string kv = l.substr(i, e == std::string::npos ? std::string::npos : e - i);
+                size_t eq = kv.find('='); if (eq != std::string::npos) x[kv.substr(0, eq)] = atoi(kv.c_str() + eq + 1); if (e == std::string::npos) break; i = e; }
         }
     }
     fclose(f);
 }
-struct TeamTot { int py = 0, ry = 0, ptd = 0, rtd = 0; const StatP *pass = nullptr, *rush = nullptr, *recv = nullptr; };
+struct TeamTot { int py = 0, ry = 0, ptd = 0, rtd = 0, ints = 0, fum = 0, sacks = 0, tfl = 0, ff = 0, sackedBy = 0; const StatP *pass = nullptr, *rush = nullptr, *recv = nullptr, *tack = nullptr, *sack = nullptr, *pick = nullptr; };
 static TeamTot Totals(const StatG& g, int team) {
     TeamTot t;
     for (auto& p : g.p) if (p.team == team) {
@@ -422,6 +427,11 @@ static TeamTot Totals(const StatG& g, int team) {
         if (p.att && (!t.pass || p.py > t.pass->py)) t.pass = &p;
         if (p.ratt && (!t.rush || p.ry > t.rush->ry)) t.rush = &p;
         if (p.rec && (!t.recv || p.cy > t.recv->cy)) t.recv = &p;
+        t.ints += p.X("gsin"); t.fum += p.X("gufu"); t.sacks += p.X("glsk"); t.tfl += p.X("gdtl"); t.ff += p.X("glff"); t.sackedBy += p.X("gasa");
+        auto tk = [](const StatP& q) { return q.X("gdta") + q.X("gdat"); };
+        if (tk(p) && (!t.tack || tk(p) > tk(*t.tack))) t.tack = &p;
+        if (p.X("glsk") && (!t.sack || p.X("glsk") > t.sack->X("glsk"))) t.sack = &p;
+        if (p.X("gsin") && (!t.pick || p.X("gsin") > t.pick->X("gsin"))) t.pick = &p;
     }
     return t;
 }
@@ -469,7 +479,15 @@ static void DrawStatsPage(HDC dc, int cx, int w, int h) {
         Bar(dc, x, y, bw, L"Passing", tt[k].py, mx, 0x2F8FFF); Bar(dc, x + bw + 12, y, bw, L"Rushing", tt[k].ry, mx, 0x3ED598); Bar(dc, x + 2 * (bw + 12), y, bw, L"Total yards", tt[k].py + tt[k].ry, mx, 0xFFC440); y += 40;
         Txt(dc, (L"Pass:  " + Line(tt[k].pass, 0)).c_str(), RECT{x, y, x + cw, y + 20}, g_fSmall, kDim); y += 20;
         Txt(dc, (L"Rush:  " + Line(tt[k].rush, 1)).c_str(), RECT{x, y, x + cw, y + 20}, g_fSmall, kDim); y += 20;
-        Txt(dc, (L"Catch:  " + Line(tt[k].recv, 2)).c_str(), RECT{x, y, x + cw, y + 20}, g_fSmall, kDim); y += 30;
+        Txt(dc, (L"Catch:  " + Line(tt[k].recv, 2)).c_str(), RECT{x, y, x + cw, y + 20}, g_fSmall, kDim); y += 20;
+        {   wchar_t b[260];
+            auto nm = [](const StatP* p) { return p ? p->name : std::wstring(L"\x2014"); };
+            swprintf(b, 260, L"Defense:  %d sacks, %d INT, %d forced fumbles, %d tackles for loss   \x2022  Tackles: %ls %d", tt[k].sacks, tt[k].ints, tt[k].ff, tt[k].tfl,
+                     nm(tt[k].tack).c_str(), tt[k].tack ? tt[k].tack->X("gdta") + tt[k].tack->X("gdat") : 0);
+            Txt(dc, b, RECT{x, y, x + cw, y + 20}, g_fSmall, kDim); y += 20;
+            swprintf(b, 260, L"Turnovers:  %d fumbles  \x2022  Sacked %d times%ls%ls", tt[k].fum, tt[k].sackedBy,
+                     tt[k].pick ? (L"  \x2022  INT: " + tt[k].pick->name).c_str() : L"", tt[k].sack ? (L"  \x2022  Sacks: " + tt[k].sack->name).c_str() : L"");
+            Txt(dc, b, RECT{x, y, x + cw, y + 20}, g_fSmall, kDim); y += 30; }
     }
     // recent games
     if (y + 60 < lc.bottom) {
