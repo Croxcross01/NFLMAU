@@ -23,6 +23,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include <thread>
 
 bool TowersCurrent(int& slot, long long& climb, int& team, int& opp, int& rung);   // towers.cpp
 std::string TowersTeamName(int id);
@@ -254,7 +255,50 @@ void StatsPlayEvent(uint32_t msg) {
     }
 }
 
-void StatsInit(const std::string& gameDir, const std::string& modsDir) { std::lock_guard<std::mutex> l(g_m); g_gameDir = gameDir; g_modsDir = modsDir; }
+// The game-state list: the AI coach's script reads its numbers (GETYARDSTOENDZONE = item 5, ...) from an int array:
+// state = *( *(0x884C24A0) + 4 ), count at state+24, array at state+28. Watched ten times a second during a match and
+// every change logged, to learn which items are the ball spot, down, possession ... (the base for our own stats).
+static bool Readable(uint32_t a, uint32_t n) {
+#ifdef _WIN32
+    if (a < 0x10000 || a + n < a) return false;
+    MEMORY_BASIC_INFORMATION mi;
+    return VirtualQuery(g_base + a, &mi, sizeof mi) && mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) &&
+           (uint8_t*)mi.BaseAddress + mi.RegionSize >= g_base + a + n;
+#else
+    return false;
+#endif
+}
+static void WatchState() {
+    std::vector<int> last; int lines = 0;
+    for (;;) {
+#ifdef _WIN32
+        Sleep(100);
+#endif
+        bool in; { std::lock_guard<std::mutex> l(g_m); in = g_inMatch; }
+        if (!in) { last.clear(); continue; }
+        if (!Readable(0x884C24A0, 4)) continue;
+        uint32_t p = ReadU32(0x884C24A0); if (!Readable(p + 4, 4)) continue;
+        uint32_t st = ReadU32(p + 4); if (!Readable(st + 24, 8)) continue;
+        uint32_t n = ReadU32(st + 24), arr = ReadU32(st + 28);
+        if (n == 0 || n > 512 || !Readable(arr, n * 4)) continue;
+        std::vector<int> v(n); for (uint32_t i = 0; i < n; i++) v[i] = (int)ReadU32(arr + 4 * i);
+        if (lines > 8000) continue;
+        if (last.size() != v.size()) {
+            std::string all; char b[24]; for (uint32_t i = 0; i < n; i++) { snprintf(b, sizeof b, " %u=%d", i, v[i]); all += b; }
+            fprintf(stderr, "[gs] %u items:%s\n", n, all.c_str()); lines++;
+        } else {
+            std::string ch; char b[40];
+            for (uint32_t i = 0; i < n; i++) if (v[i] != last[i]) { snprintf(b, sizeof b, " %u:%d>%d", i, last[i], v[i]); ch += b; }
+            if (!ch.empty()) { fprintf(stderr, "[gs]%s\n", ch.c_str()); lines++; }
+        }
+        last = v;
+    }
+}
+
+void StatsInit(const std::string& gameDir, const std::string& modsDir) {
+    std::lock_guard<std::mutex> l(g_m); g_gameDir = gameDir; g_modsDir = modsDir;
+    static bool started = false; if (!started) { started = true; std::thread(WatchState).detach(); }
+}
 void StatsMatchStart() { std::lock_guard<std::mutex> l(g_m); g_done = false; g_pending = false; g_wait = 0; g_inMatch = true; g_logLines = 0; g_qseen.clear(); g_lastGinf.clear(); g_acc.clear(); g_playSeen.clear(); g_playsCounted = 0; }
 // The match setup's record (mod_hooks.cpp ModMatchTeams): team ids at +192 (home) and +200 (away).
 void StatsMatchTeams(uint32_t rec) { std::lock_guard<std::mutex> l(g_m); g_home = (int)ReadU32(rec + 192); g_away = (int)ReadU32(rec + 200); fprintf(stderr, "[stats] match: team %d (home) vs team %d (away)\n", g_home, g_away); }

@@ -1,5 +1,5 @@
-version=1.0.64
-pack=update/pack-1.0.64.zip
-sha256=e0b13a62160c2e6dbba4aa9777ac07eddbf2c8ed76b48526fda8498f019b2505
+version=1.0.65
+pack=update/pack-1.0.65.zip
+sha256=d580f5d1d040e66924408f2c4f98100010e86d4f203b47a4a2846f6e0b3212e4
 rebuild=0
 notes=Stats page work in progress.
