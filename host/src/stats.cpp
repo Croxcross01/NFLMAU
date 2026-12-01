@@ -276,11 +276,13 @@ static void WatchState() {
 #endif
         bool in; { std::lock_guard<std::mutex> l(g_m); in = g_inMatch; }
         if (!in) { last.clear(); continue; }
-        if (!Readable(0x884C24A0, 4)) continue;
-        uint32_t p = ReadU32(0x884C24A0); if (!Readable(p + 4, 4)) continue;
-        uint32_t st = ReadU32(p + 4); if (!Readable(st + 24, 8)) continue;
+        static int tick = 0; bool say = (tick++ % 50) == 0 && lines < 8000;   // every 5 seconds: how far the chain gets
+        uint32_t p = ReadU32(0x884C24A0);
+        if (!p || !Readable(p + 4, 4)) { if (say) { fprintf(stderr, "[gs] coach object %08X (readable %d)\n", p, p ? (int)Readable(p + 4, 4) : 0); lines++; } continue; }
+        uint32_t st = ReadU32(p + 4);
+        if (!st || !Readable(st + 24, 8)) { if (say) { fprintf(stderr, "[gs] coach %08X: state %08X not readable\n", p, st); lines++; } continue; }
         uint32_t n = ReadU32(st + 24), arr = ReadU32(st + 28);
-        if (n == 0 || n > 512 || !Readable(arr, n * 4)) continue;
+        if (n == 0 || n > 512 || !Readable(arr, n * 4)) { if (say) { fprintf(stderr, "[gs] state %08X: %u items at %08X (readable %d)\n", st, n, arr, n && n <= 512 ? (int)Readable(arr, n * 4) : 0); lines++; } continue; }
         std::vector<int> v(n); for (uint32_t i = 0; i < n; i++) v[i] = (int)ReadU32(arr + 4 * i);
         if (lines > 8000) continue;
         if (last.size() != v.size()) {
