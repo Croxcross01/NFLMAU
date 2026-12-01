@@ -409,6 +409,7 @@ static void LoadStats() {
         } else if (l.size() > 2 && l[0] == 'P' && !g_stats.empty()) {
             StatP p; char fn[64] = "", ln[64] = "";
             if (sscanf(l.c_str(), "P %d %d %d %d %d %d %d %d %d %d %d %d %d %63s %63s", &p.team, &p.py, &p.att, &p.comp, &p.ptd, &p.ints, &p.ry, &p.ratt, &p.rtd, &p.cy, &p.rec, &p.ctd, &p.pos, fn, ln) < 13) continue;
+            for (char* c = ln; *c; c++) if (*c == '_') *c = ' ';
             std::string nm = std::string(fn) + " " + ln; if (!strcmp(fn, "-")) nm = ln;
             p.name = Widen(nm); g_stats.back().p.push_back(p);
         } else if (l.size() > 1 && l[0] == 'X' && !g_stats.empty() && !g_stats.back().p.empty()) {   // every field: name=value

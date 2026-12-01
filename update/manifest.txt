@@ -1,5 +1,5 @@
-version=1.0.62
-pack=update/pack-1.0.62.zip
-sha256=27bf38947f1db0826c94cf292477edee0ca5930bdefc185ed6366ee25a6a09d7
+version=1.0.63
+pack=update/pack-1.0.63.zip
+sha256=005236cab2b8f8e546ad727e60fa7941b02a5897141ba843e73905ae1b14a427
 rebuild=0
-notes=Stats page work in progress.
+notes=Stats page: stats now come from every play (passing, rushing, receiving, sacks and interceptions).
